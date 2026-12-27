@@ -96,7 +96,7 @@ window.TeachAnyEngines['<engine-id>'] = {
 3. **套壳**：复制 `templates/courseware-shell.html`，改 meta 与 hero 文案
 4. **写 manifest**：按 TeachAny 规范补 `engine` 字段
 5. **本地验证**：`python3 -m http.server` 起在 courseware 根，按 `references/acceptance-checklist.md` 过一遍
-6. **发布**：走 TeachAny Admin 技能流程（校验 → registry → git push）
+6. **发布**：走 TeachAny 基础版 Phase 3–4 发布流程（`finalize-courseware.py` → `validate-courseware.cjs` → `preflight-publish.py` → `hang_tree.py publish`）
 
 ## 参考文件
 
