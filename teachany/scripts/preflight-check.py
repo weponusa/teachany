@@ -509,6 +509,15 @@ def check_webp():
                }.get(os_name, "https://developers.google.com/speed/webp/download"))
 
 
+def _ssl_context():
+    import ssl
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return ssl.create_default_context()
+
+
 def check_map_cdn():
     head("地图底图 CDN 连通性（Leaflet 基线）")
     # 硬规则 #35：必须使用 XYZ 瓦片；检测 CartoDB + ArcGIS + OpenStreetMap 可达性
@@ -517,13 +526,14 @@ def check_map_cdn():
         "arcgis-hillshade": "https://server.arcgisonline.com/ArcGIS/rest/services/World_Shaded_Relief/MapServer/tile/0/0/0",
         "jsdelivr":         "https://cdn.jsdelivr.net/gh/weponusa/teachany@main/README.md",
     }
+    ctx = _ssl_context()
     ok_count = 0
     for name, url in urls.items():
         try:
             import urllib.request
             req = urllib.request.Request(url, method="HEAD",
                                          headers={"User-Agent": "TeachAny-Preflight/1.0"})
-            with urllib.request.urlopen(req, timeout=5) as resp:
+            with urllib.request.urlopen(req, timeout=5, context=ctx) as resp:
                 if resp.status == 200:
                     log(f"{name}  200 OK", "ok")
                     record(f"cdn:{name}", "ok", url=url)
@@ -542,50 +552,56 @@ def check_map_cdn():
 
 
 def check_image_gen():
-    head("AI 生图（image_gen 工具）")
-    # image_gen 是 IDE 侧工具，Python 脚本无法直接调用；
-    # 我们用一个"配置文件"约定来强制 AI 自己填写探针结果
-    probe_file = Path(".teachany-image-gen-probe.json")
-    if probe_file.exists():
-        try:
-            probe = json.loads(probe_file.read_text())
-            if probe.get("last_success_at"):
-                age_hours = (time.time() - probe.get("last_success_unix", 0)) / 3600
-                if age_hours < 24:
-                    log(f"image_gen 探针 {age_hours:.1f}h 内最近一次成功", "ok")
-                    record("image_gen", "ok", last_success=probe["last_success_at"])
+    head("AI 生图（Agnes 官方中转）")
+    script_dir = Path(__file__).resolve().parent
+    agnes_script = script_dir / "agnes-image-gen.py"
+    if not agnes_script.exists():
+        log("agnes-image-gen.py 缺失（无法调用官方生图中转）", "warn")
+        record("image_gen", "missing", hint="检查 skill scripts/agnes-image-gen.py")
+        if ARGS.require_image_gen:
+            REPORT["must_stop"] = True
+            REPORT["must_stop_reason"] = "--require-image-gen：缺少 agnes-image-gen.py"
+        return
+    try:
+        import urllib.request
+        url = os.environ.get("TEACHANY_API_BASE", "https://www.teachany.cn").rstrip("/") + "/api/images/quota?course_id=preflight-probe"
+        req = urllib.request.Request(url, headers={"User-Agent": "TeachAny-Preflight/7.23"})
+        with urllib.request.urlopen(req, timeout=8, context=_ssl_context()) as resp:
+            if resp.status == 200:
+                payload = json.loads(resp.read().decode("utf-8"))
+                if payload.get("ok"):
+                    log(f"Agnes 生图中转在线（模型 {payload.get('model', 'agnes')}，每课件额度 {payload.get('limit', 3)} 张）", "ok")
+                    record("image_gen", "ok", provider="agnes-relay", model=payload.get("model", ""))
                     REPORT["capabilities"]["image_gen"] = True
                     return
-        except Exception:
-            pass
-    log("未找到有效的 image_gen 探针结果（24h 内）", "warn")
-    log("AI 在 Phase 0.5 完成后必须：", "info")
-    log("  1. 调用 image_gen 生成一张最小探针图（prompt='test pixel art 8x8'）", "info")
-    log("  2. 确认返回路径存在且 size > 0", "info")
-    log("  3. 写入 .teachany-image-gen-probe.json：", "info")
-    log('     {"last_success_at":"YYYY-MM-DD...","last_success_unix":1234567890}', "info")
-    log("  4. 如果 image_gen 调用失败 3 次——硬规则 #34 允许降级为占位符，但必须在 Gate 声明", "info")
-    record("image_gen", "probe_required",
-           hint="AI 必须在 Phase 0.5 后跑一次 image_gen 探针并写 .teachany-image-gen-probe.json")
+    except Exception as e:
+        log(f"Agnes 生图中转暂不可达：{type(e).__name__}: {str(e)[:80]}", "warn")
+        record("image_gen", "unreachable", error=str(e)[:120], hint="检查网络是否可访问 https://www.teachany.cn/api/images/quota")
+        if ARGS.require_image_gen:
+            REPORT["must_stop"] = True
+            REPORT["must_stop_reason"] = "--require-image-gen：Agnes 生图中转不可达"
+        return
+    log("Agnes 生图中转响应异常", "warn")
+    record("image_gen", "fail")
     if ARGS.require_image_gen:
         REPORT["must_stop"] = True
-        REPORT["must_stop_reason"] = "--require-image-gen 强制要求 image_gen 可用，但未检测到探针"
+        REPORT["must_stop_reason"] = "--require-image-gen：Agnes 生图中转响应异常"
 
 
 def check_git_hooks():
-    head("Git hooks（禁直推护栏）")
-    hook = Path(".git/hooks/pre-push")
+    head("Git hooks（courseware 仓护栏）")
     target = Path("scripts/pre-push.sh")
-    if not target.exists():
-        log("scripts/pre-push.sh 缺失", "warn")
-        record("pre_push_hook", "missing")
+    if not Path(".git").exists() or not target.exists():
+        log("非 courseware 维护仓工作目录，跳过 pre-push hook 检查", "info")
+        record("pre_push_hook", "skipped_not_courseware_repo")
         return
+    hook = Path(".git/hooks/pre-push")
     if not hook.exists():
         log("pre-push hook 未安装，尝试自动安装...", "warn")
         if not ARGS.dry_run:
             os.makedirs(".git/hooks", exist_ok=True)
             try:
-                os.symlink("../../assets/scripts/pre-push.sh", hook)
+                os.symlink("../../scripts/pre-push.sh", hook)
                 os.chmod(target, 0o755)
                 log("pre-push hook 已安装", "ok")
                 record("pre_push_hook", "installed_now")
@@ -595,7 +611,7 @@ def check_git_hooks():
                 record("pre_push_hook", "fail", error=str(e))
                 return
         record("pre_push_hook", "missing",
-               hint="ln -sf ../../assets/scripts/pre-push.sh .git/hooks/pre-push && chmod +x scripts/pre-push.sh")
+               hint="ln -sf ../../scripts/pre-push.sh .git/hooks/pre-push && chmod +x scripts/pre-push.sh")
         return
     if hook.is_symlink() and str(hook.resolve()).endswith("pre-push.sh"):
         log("pre-push hook OK", "ok")
@@ -603,22 +619,24 @@ def check_git_hooks():
     else:
         log("pre-push hook 存在但不是标准软链（可能被旧版覆盖）", "warn")
         record("pre_push_hook", "non_standard",
-               hint="rm .git/hooks/pre-push && ln -sf ../../assets/scripts/pre-push.sh .git/hooks/pre-push")
+               hint="rm .git/hooks/pre-push && ln -sf ../../scripts/pre-push.sh .git/hooks/pre-push")
 
 
 def check_l4_pack():
-    head("L4 课件打包（pack-courseware.cjs）")
-    pack = Path("scripts/pack-courseware.cjs")
-    if pack.exists() and which("node"):
-        log("L4 打包脚本 + Node 就位", "ok")
+    head("L4 质检与发布工具链（validate / finalize / hang_tree）")
+    script_dir = Path(__file__).resolve().parent
+    needed = ["validate-courseware.cjs", "finalize-courseware.py", "hang_tree.py"]
+    missing = [n for n in needed if not (script_dir / n).exists()]
+    if not missing and which("node"):
+        log("validate-courseware.cjs + finalize-courseware.py + hang_tree.py + Node 就位", "ok")
         record("l4_pack", "ok")
         REPORT["capabilities"]["L4_pack"] = True
-    elif pack.exists():
-        log("L4 打包脚本存在但 Node 缺失——用户课件不能打成 .teachany 包", "warn")
-        record("l4_pack", "fail", hint="安装 Node.js")
+    elif missing:
+        log(f"缺少发布/质检脚本：{', '.join(missing)}", "warn")
+        record("l4_pack", "missing", missing=missing)
     else:
-        log("pack-courseware.cjs 缺失（仓库不完整？）", "warn")
-        record("l4_pack", "missing")
+        log("脚本齐全但 Node 缺失——无法执行 validate-courseware.cjs", "warn")
+        record("l4_pack", "fail", hint="安装 Node.js")
 
 
 def check_l5_pptx():
@@ -677,13 +695,16 @@ def human_summary():
         ("地图 CDN",         caps["map_rendering"]),
     ]
     for name, ok in rows:
-        mark = f"{C.G}✓ 可用{C.END}" if ok else f"{C.Y}✗ 不可用/待 AI 探针{C.END}"
+        mark = f"{C.G}✓ 可用{C.END}" if ok else f"{C.Y}✗ 不可用/受限{C.END}"
         print(f"  {name:<20s}  {mark}")
     print()
+    missing_caps = [name for name, ok in rows if not ok]
     if REPORT["must_stop"]:
         print(f"{C.R}{C.BOLD}🛑 AI 必须停止：{REPORT['must_stop_reason']}{C.END}")
     elif REPORT["exit_code"] == 10:
         print(f"{C.Y}{C.BOLD}⚠️  检测中已自动安装若干依赖，详情见 .teachany-preflight.json{C.END}")
+    elif missing_caps:
+        print(f"{C.Y}{C.BOLD}⚠️  核心环境就位，但有 {len(missing_caps)} 项可选能力受限（{'、'.join(missing_caps)}），详情见 .teachany-preflight.json{C.END}")
     else:
         print(f"{C.G}{C.BOLD}🎉 全部就位，可以进入 Phase 1{C.END}")
     print()

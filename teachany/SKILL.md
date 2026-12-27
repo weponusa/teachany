@@ -233,8 +233,7 @@ Phase 4  发布注册：**必须**走 `hang_tree.py publish`（或等价的 `tea
 | PBL/探究课 | `guides/project-based.md` |
 | **知识数据 / 双仓边界** | 上文「知识图谱 / 课标数据在哪」；`scripts/repo_paths.py` |
 | **挂树 / 发布** | `scripts/hang_tree.py`、`scripts/github_courseware.py` |
-| **无仓库权限 · 链接投稿** | `scripts/submit-link-to-community.py`；网页表单 https://teachany-community.pages.dev/submit-link |
-| **维护者 · 审核入库** | `scripts/approve-link-submission.py`（pending-links → 落地页 + registry + index.json） |
+| **无仓库权限 · 链接投稿（免审直推）** | `scripts/submit-link-to-community.py`；网页表单 https://teachany-community.pages.dev/submit |
 | 练习评估 | `guides/assessment.md` |
 | 页面结构与 CSS | `tech/page-structure.md`, `tech/design-system.md` |
 | **学段视觉模式（小初高 · 必读）** | `tech/visual-stage-modes.md` |
@@ -302,32 +301,9 @@ python3 "$TEACHANY_SKILL/scripts/submit-link-to-community.py" \
 ```
 
 - 名称 / `node_id` / 学科 / 年级从 `manifest.json` 自动带出，可用 `--name --node-id --subject --grade --author` 覆盖
-- `--dry-run` 先预览将要提交的内容；确认无误再真发
-- 提交后打印送审编号与 PR 链接
-- 服务端会校验链接公网可达（8 秒超时；HTTP ≥400 拒收），内网 / 非 http 地址直接拒绝
-
-**审核入库（维护者动作 · 只合并 PR 不会进 Gallery）**：
-
-待审投稿躺在 `community/pending-links/<course-id>.json`。**合并不是终点**——社区索引
-`community/index.json` 由 `sync-community-index.py` 从 `registry.json` 生成，且有硬条件
-「`community/<path>/index.html` 必须存在」，纯外链投稿没有仓库内资产，塞进 index.json 也会被下次 sync 冲掉。
-所以审核通过必须跑：
-
-```bash
-cd <courseware 仓>
-python3 scripts/approve-link-submission.py --list                  # 看待审清单
-python3 scripts/approve-link-submission.py <course-id> --dry-run   # 预览将创建什么
-python3 scripts/approve-link-submission.py <course-id>             # 落库 + 自动刷新 index.json
-```
-
-它做四件事：① 生成 `community/<course-id>/index.html` 落地页（介绍 + 跳转真实托管地址，5 秒自动跳）
-② 生成对齐标准课件的 `manifest.json` ③ 登记 `registry.json` ④ 删除 pending 文件并跑 sync。
-入库后该条目在 `index.json` 里带 `hosting: "external-link"` 与 `source_url`；
-`download_url` 仍指向站内落地页（`sync` 的 URL 合法性校验只认 `https://www.teachany.cn/` 前缀，别改成外链）。
-
-落地页 id 由投稿接口生成（`<node>-<ts>`），与课件原 `node_id` 不同，不会覆盖已有条目。
-同一条外链重复投稿会被拦下（按 `node_id + source_url` 判重），确认要重投加 `--force`。
-审核完记得 `gh pr close <编号>` 并注明「已由维护者直推落库」，不要把 `community/pending-links/` 合并进 main。
+- `--dry-run` 先预览将要提交的内容（无需 `TEACHANY_UPLOAD_CONFIRMED`）；确认无误再真发
+- 服务端会 probe 一次链接（12 秒超时；HTTP 2xx 且非错误/测试页即放行，内网/非 http 地址拒绝），**免审直推入库**（同 commit 写入 `registry.json`、`community/index.json` 与对应知识树 JSON，返回 `course_id` 与 `commit`）
+- 网页表单投稿入口：https://teachany-community.pages.dev/submit 或 https://www.teachany.cn/submissions.html
 
 **验证上线别只看 gh-pages 分支**：workflow 把内容镜像到 `gh-pages` 后，GitHub Pages 还要跑一次
 `build and deployment`（大仓库约 3–6 分钟），CDN 才生效。判据是
@@ -354,7 +330,7 @@ python3 scripts/approve-link-submission.py <course-id>             # 落库 + �
 - 关键资源存在：index.html、manifest.json、PLAN.md、assets/、tts/（或豁免记录）
 - 控制台无错误，核心互动可用，移动端不崩
 - 交付摘要中说明：用户是否同意上传；若拒绝，给出本地路径与 `node_id`
-- **用户同意上传但无仓库权限** → 走链接投稿（`submit-link-to-community.py`）：先把课件「发布为应用」拿到在线链接，再提交；回报送审编号与 PR 链接
+- **用户同意上传但无仓库权限** → 走链接投稿（`submit-link-to-community.py`）：先把课件「发布为应用」拿到在线链接，再免审直推提交；回报 `course_id` 与挂树路径
 
 **发布交付**（仅 Phase 4 执行后）：
 
@@ -363,4 +339,4 @@ python3 scripts/approve-link-submission.py <course-id>             # 落库 + �
 
 ## 版本说明
 
-当前执行摘要版本：`7.23.2`。v7.23.2：补**沙箱网络事实与分叉诊断法** —— `github.com:443` 被阻断（`git fetch`/`push` 均不可用），只有 `api.github.com` 放行；改用它比 blob sha 判断本地是否有独有内容（`git rev-parse HEAD:<path>` ↔ contents API 的 `.sha`）。v7.23.1：为「用户知识库外链投稿」补**线上验收方法** —— 用 `agent-browser` 直接调页面自身的 `showTooltip` 复现 tooltip（比切 UI 导航找节点快得多，且验的就是线上那份代码）；构造 `d` 必须补 `prerequisites`，截图要分两步设样式。v7.23：链接投稿改为**免审直推** —— `POST /api/submit-link` 服务端 probe 一次 URL，200 即写库（`data/trees/**` 的 `node.courses[]` + `registry.json` + `community/index.json` 同 commit 落地），**无 pending 目录、无 PR、无人工审核**；同时确立用户知识库外链在 `tree.html` / `pbl.html` 的**单独成区**展示规则，以及 `courseware-hub.js` 双副本一致性检查（`build-publish-site.sh` 4c）。> ⛔ **已废弃**：`community/pending-links/` + `scripts/approve-link-submission.py` 的审核链路（即 v7.23 曾描述过的方案，已被免审直推取代，不要再用）。v7.22：新增链接投稿通道 `scripts/submit-link-to-community.py`（普通用户把 WorkBuddy「发布为应用」的在线链接投给社区，元信息自动取自 manifest，服务端只留元数据 JSON 开 PR 送审）；发布路径按身份分叉（新增硬规则 #17：管理员直推 `hang_tree publish`→`auto-publish.sh`，普通用户投稿），原 #17 顺延为 #18。v7.21：新增互动引擎层——实验探究类互动采用"中央引擎 + JSON 配置"模式（`tech/interactive-engines.md` 决策枢纽 + `tech/interactive-engines/` 深度文档组）；内置三个已验证引擎（function-lab 函数图像 / circuit-lab 电路探究 / equilibrium-lab 化学平衡，源码在 `templates/engines/`）；课件 = 瘦壳 + `courseware.config.json`，引擎集中部署于 courseware 仓库 `assets/engines/`（符合 #31a）；选型优先级：TeachAny 引擎 → PhET/GeoGebra 等 iframe → 手写 Canvas；新增硬规则 #31b。v7.20：新增 `finalize-courseware.py` 课件定稿器——发布前强制补齐 AI 学伴（卡片+`__TEACHANY_TUTOR_CONFIG__`）、连续音频播放器、知识图谱，并为每个 `data-tts` 段落自动生成真实分段 mp3；`preflight-publish.py` 启动即调用 finalize 并对三模块硬校验；`apply-standard-modules.py` 补 `teachany-audio-player.js` + tutor-config + audio-config 注入；修复 course-skeleton-v2 模板 CSS bug。v7.19：新增 `preflight-publish.py` 发布前闸门（反馈密码/node_id 一致性/ext 挂树规则/validate 预检）；`hang_tree register` 禁止 ext-*。
+当前执行摘要版本：`7.23.3`。v7.23.3：同步修复 `submit-link-to-community.py` 与免审直推接口字段对齐、`preflight-check.py` 切到 Agnes 生图中转与现代脚本检查、清理 `SKILL.md` 残留的 `approve-link-submission.py` 废弃段落并统一版本号。v7.23.2：补**沙箱网络事实与分叉诊断法** —— `github.com:443` 被阻断（`git fetch`/`push` 均不可用），只有 `api.github.com` 放行；改用它比 blob sha 判断本地是否有独有内容（`git rev-parse HEAD:<path>` ↔ contents API 的 `.sha`）。v7.23.1：为「用户知识库外链投稿」补**线上验收方法** —— 用 `agent-browser` 直接调页面自身的 `showTooltip` 复现 tooltip（比切 UI 导航找节点快得多，且验的就是线上那份代码）；构造 `d` 必须补 `prerequisites`，截图要分两步设样式。v7.23：链接投稿改为**免审直推** —— `POST /api/submit-link` 服务端 probe 一次 URL，200 即写库（`data/trees/**` 的 `node.courses[]` + `registry.json` + `community/index.json` 同 commit 落地），**无 pending 目录、无 PR、无人工审核**；同时确立用户知识库外链在 `tree.html` / `pbl.html` 的**单独成区**展示规则，以及 `courseware-hub.js` 双副本一致性检查（`build-publish-site.sh` 4c）。> ⛔ **已废弃**：`community/pending-links/` + `scripts/approve-link-submission.py` 的审核链路（即 v7.23 曾描述过的方案，已被免审直推取代，不要再用）。v7.22：新增链接投稿通道 `scripts/submit-link-to-community.py`（普通用户把 WorkBuddy「发布为应用」的在线链接投给社区，元信息自动取自 manifest，服务端只留元数据 JSON 开 PR 送审）；发布路径按身份分叉（新增硬规则 #17：管理员直推 `hang_tree publish`→`auto-publish.sh`，普通用户投稿），原 #17 顺延为 #18。v7.21：新增互动引擎层——实验探究类互动采用"中央引擎 + JSON 配置"模式（`tech/interactive-engines.md` 决策枢纽 + `tech/interactive-engines/` 深度文档组）；内置三个已验证引擎（function-lab 函数图像 / circuit-lab 电路探究 / equilibrium-lab 化学平衡，源码在 `templates/engines/`）；课件 = 瘦壳 + `courseware.config.json`，引擎集中部署于 courseware 仓库 `assets/engines/`（符合 #31a）；选型优先级：TeachAny 引擎 → PhET/GeoGebra 等 iframe → 手写 Canvas；新增硬规则 #31b。v7.20：新增 `finalize-courseware.py` 课件定稿器——发布前强制补齐 AI 学伴（卡片+`__TEACHANY_TUTOR_CONFIG__`）、连续音频播放器、知识图谱，并为每个 `data-tts` 段落自动生成真实分段 mp3；`preflight-publish.py` 启动即调用 finalize 并对三模块硬校验；`apply-standard-modules.py` 补 `teachany-audio-player.js` + tutor-config + audio-config 注入；修复 course-skeleton-v2 模板 CSS bug。v7.19：新增 `preflight-publish.py` 发布前闸门（反馈密码/node_id 一致性/ext 挂树规则/validate 预检）；`hang_tree register` 禁止 ext-*。

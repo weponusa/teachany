@@ -1,6 +1,6 @@
 ---
 name: TeachAny
-version: 7.17.0
+version: 7.23.3
 description: "K-12 interactive courseware creation for lesson pages, animations, AI tutor, TTS, knowledge graph, PBL paths, and TeachAny publishing."
 allowed-tools: Read,Write,Edit,Bash,Glob,Grep
 ---
